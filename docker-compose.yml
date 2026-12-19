@@ -30,6 +30,7 @@ services:
       APP_JWT_SECRET: ${APP_JWT_SECRET}
       APP_JWT_EXPIRATION_MS: ${APP_JWT_EXPIRATION_MS:-7200000}
       APP_UPLOAD_DIR: /app/uploads
+      APP_DEMO_ENABLED: ${APP_DEMO_ENABLED:-false}
     ports:
       - "8080:8080"
     volumes:

@@ -16,6 +16,9 @@ app:
   cors:
     # Origenes permitidos separados por coma (admite patrones, ej. https://*.vercel.app)
     allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  demo:
+    # Demo publica: bloquea cambios en usuarios y catalogos, y la carga de archivos
+    enabled: ${APP_DEMO_ENABLED:false}
 
 management:
   endpoints:

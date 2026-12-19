@@ -69,6 +69,10 @@ El backend implementa autenticación real basada en JWT:
 - Un filtro JWT intercepta las peticiones protegidas, valida el token y establece el contexto de seguridad para cada request.
 - Existen 3 roles de usuario: `ADMIN`, `SOPORTE` y `USUARIO_FINAL`. Los endpoints están protegidos según el rol correspondiente, configurado en `SecurityConfig.java`.
 - Las contraseñas de los usuarios se almacenan siempre hasheadas, nunca en texto plano.
+- El autor de cada acción se toma del token, no de los IDs que envía el cliente.
+- `USUARIO_FINAL` solo accede a los tickets que creó y no ve los comentarios internos. `ADMIN` y `SOPORTE` gestionan todos.
+- El rol y el estado del usuario se consultan en cada petición: si se inactiva o cambia de rol, su token anterior deja de dar ese acceso.
+- Sin sesión válida la API responde `401`; sin permisos, `403`.
 
 ---
 
@@ -82,6 +86,8 @@ La migración `V2__datos_demo.sql` carga los 3 roles, departamentos, categorías
 | SOPORTE | `soporte@helpdesk.demo` |
 | USUARIO_FINAL | `usuario@helpdesk.demo` |
 
+La migración `V3__tickets_demo.sql` agrega 14 tickets con comentarios e historial, solo si la base todavía no tiene tickets.
+
 > Son credenciales públicas de demostración: cámbialas o inactiva estos usuarios en un entorno real.
 
 ---
@@ -94,7 +100,17 @@ Variables de entorno requeridas:
 - `DB_URL` (formato `jdbc:postgresql://host:5432/db`), `DB_USERNAME`, `DB_PASSWORD`
 - `APP_JWT_SECRET` (cadena larga y aleatoria)
 - `APP_CORS_ALLOWED_ORIGINS` (orígenes del frontend separados por coma; admite patrones)
-- Opcionales: `PORT` (default 8080), `APP_UPLOAD_DIR` (default `/app/uploads`), `APP_JWT_EXPIRATION_MS`
+- Opcionales: `PORT` (default 8080), `APP_UPLOAD_DIR` (default `/app/uploads`), `APP_JWT_EXPIRATION_MS`, `APP_DEMO_ENABLED` (default `false`)
+
+### Modo demo
+
+Con `APP_DEMO_ENABLED=true` cualquiera puede entrar con los usuarios demo sin romper la demo para los demás. El servidor responde `403` a:
+
+- crear, editar o inactivar usuarios y cambiar contraseñas;
+- cambiar roles, departamentos y categorías;
+- subir, registrar o inactivar adjuntos.
+
+El flujo de tickets (crear, asignar, comentar, cambiar estado y cerrar) sigue disponible. Las reglas están en `ModoDemoFilter`.
 
 Health check público: `GET /actuator/health`.
 

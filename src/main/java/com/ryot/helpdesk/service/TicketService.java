@@ -17,6 +17,7 @@ import com.ryot.helpdesk.utils.SisVars;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,7 +58,11 @@ public class TicketService {
 
     @Transactional (readOnly = true)
     public List<TicketDto> listarTodos(){
-        List<Ticket> tickets = ticketRepo.findAllByOrderByIdDesc();
+        Usuario usuario = obtenerUsuarioAutenticado();
+
+        List<Ticket> tickets = gestionaTickets(usuario)
+                ? ticketRepo.findAllByOrderByIdDesc()
+                : ticketRepo.findByUsuarioCreacionIdOrderByIdDesc(usuario.getId());
         return ticketMapper.toDtos(tickets);
     }
     @Transactional (readOnly = true)
@@ -66,7 +71,11 @@ public class TicketService {
             throw new BusinessException("El estado es obligatorio");
         }
 
-        List<Ticket> tickets = ticketRepo.findByEstadoOrderByIdDesc(estado);
+        Usuario usuario = obtenerUsuarioAutenticado();
+
+        List<Ticket> tickets = gestionaTickets(usuario)
+                ? ticketRepo.findByEstadoOrderByIdDesc(estado)
+                : ticketRepo.findByEstadoAndUsuarioCreacionIdOrderByIdDesc(estado, usuario.getId());
         return ticketMapper.toDtos(tickets);
     }
 
@@ -74,6 +83,8 @@ public class TicketService {
     public TicketDto buscarPorId(Long id) {
         Ticket ticket = ticketRepo.findById(id)
                 .orElseThrow(() -> new BusinessException("No existe el ticket con id: " + id));
+
+        validarAccesoTicket(ticket, obtenerUsuarioAutenticado());
 
         return ticketMapper.toDto(ticket);
     }
@@ -87,8 +98,7 @@ public class TicketService {
         Departamento departamento = departamentoRepo.findById(dto.getDepartamentoSolicitanteId())
                 .orElseThrow(() -> new BusinessException("No existe el departamento con id: " + dto.getDepartamentoSolicitanteId()));
 
-        Usuario creadoPor = usuarioRepo.findById(dto.getCreadoPorId())
-                .orElseThrow(() -> new BusinessException("No existe el usuario creador con id: " + dto.getCreadoPorId()));
+        Usuario creadoPor = obtenerUsuarioAutenticado();
 
         Ticket ticket = new Ticket();
         ticket.setCodigo(generarCodigoTicket());
@@ -132,6 +142,8 @@ public class TicketService {
 
         Usuario asignadoA = usuarioRepo.findById(dto.getAsignadoId())
                 .orElseThrow(() -> new BusinessException("No existe el usuario asignado con id: " + dto.getAsignadoId()));
+        Usuario usuarioAccion = obtenerUsuarioAutenticado();
+
         String estadoAnterior = ticket.getEstado();
         ticket.setUsuarioAsignado(asignadoA);
         ticket.setEstado(SisVars.ASIGNADO);
@@ -141,7 +153,7 @@ public class TicketService {
 
         registrarHistorial(
                 actualizado,
-                asignadoA,
+                usuarioAccion,
                 SisVars.HIST_ASIGNACION,
                 estadoAnterior,
                 actualizado.getEstado(),
@@ -166,6 +178,8 @@ public class TicketService {
 
         Ticket ticket = ticketRepo.findById(dto.getTicketId())
                 .orElseThrow(() -> new BusinessException("No existe el ticket con id: " + dto.getTicketId()));
+        Usuario usuarioAccion = obtenerUsuarioAutenticado();
+
         String estadoAnterior = ticket.getEstado();
         ticket.setEstado(dto.getEstado());
 
@@ -182,9 +196,6 @@ public class TicketService {
         }
 
         Ticket actualizado = ticketRepo.save(ticket);
-        Usuario usuarioAccion = actualizado.getUsuarioAsignado() != null
-                ? actualizado.getUsuarioAsignado()
-                : actualizado.getUsuarioCreacion();
         registrarHistorial(
                 actualizado,
                 usuarioAccion,
@@ -206,10 +217,6 @@ public class TicketService {
             throw new BusinessException("El id del ticket es obligatorio");
         }
 
-        if (dto.getCerradoPorId() == null) {
-            throw new BusinessException("El usuario que cierra el ticket es obligatorio");
-        }
-
         if (dto.getSolucion() == null || dto.getSolucion().isBlank()) {
             throw new BusinessException("La solución es obligatoria");
         }
@@ -217,8 +224,7 @@ public class TicketService {
         Ticket ticket = ticketRepo.findById(dto.getTicketId())
                 .orElseThrow(() -> new BusinessException("No existe el ticket con id: " + dto.getTicketId()));
 
-        Usuario cerradoPor = usuarioRepo.findById(dto.getCerradoPorId())
-                .orElseThrow(() -> new BusinessException("No existe el usuario con id: " + dto.getCerradoPorId()));
+        Usuario cerradoPor = obtenerUsuarioAutenticado();
         String estadoAnterior = ticket.getEstado();
 
         ticket.setSolucion(dto.getSolucion());
@@ -265,10 +271,6 @@ public class TicketService {
         if (dto.getDepartamentoSolicitanteId() == null) {
             throw new BusinessException("El departamento solicitante es obligatorio");
         }
-
-        if (dto.getCreadoPorId() == null) {
-            throw new BusinessException("El usuario creador es obligatorio");
-        }
     }
 
     private void validarEstado(String estado) {
@@ -309,8 +311,17 @@ public class TicketService {
             throw new BusinessException("El id del ticket es obligatorio");
         }
 
+        Usuario usuario = obtenerUsuarioAutenticado();
+        validarAccesoTicket(buscarTicket(ticketId), usuario);
+
         List<TicketComentario> comentarios =
                 ticketComentarioRepo.findByTicketIdOrderByFechaCreacionAsc(ticketId);
+
+        if (!gestionaTickets(usuario)) {
+            comentarios = comentarios.stream()
+                    .filter(comentario -> !SisVars.INTERNO.equals(comentario.getTipo()))
+                    .toList();
+        }
 
         return ticketComentarioMapper.toDto(comentarios);
     }
@@ -321,19 +332,23 @@ public class TicketService {
         Ticket ticket = ticketRepo.findById(dto.getTicketId())
                 .orElseThrow(() -> new BusinessException("No existe el ticket con id: " + dto.getTicketId()));
 
-        Usuario usuario = usuarioRepo.findById(dto.getUsuarioId())
-                .orElseThrow(() -> new BusinessException("No existe el usuario con id: " + dto.getUsuarioId()));
+        Usuario usuario = obtenerUsuarioAutenticado();
+        validarAccesoTicket(ticket, usuario);
+
+        String tipo = dto.getTipo() == null || dto.getTipo().isBlank()
+                ? SisVars.PUBLICO
+                : dto.getTipo();
+
+        if (!gestionaTickets(usuario) && !SisVars.PUBLICO.equals(tipo)) {
+            throw new AccessDeniedException("Solo el equipo de soporte puede registrar comentarios internos");
+        }
 
         TicketComentario comentario = new TicketComentario();
         comentario.setTicket(ticket);
         comentario.setUsuario(usuario);
         comentario.setComentario(dto.getComentario());
         comentario.setFechaCreacion(LocalDateTime.now());
-        comentario.setTipo(
-                dto.getTipo() == null || dto.getTipo().isBlank()
-                        ? SisVars.PUBLICO
-                        : dto.getTipo()
-        );
+        comentario.setTipo(tipo);
 
         TicketComentario guardado = ticketComentarioRepo.save(comentario);
         registrarHistorial(
@@ -345,7 +360,9 @@ public class TicketService {
                 null,
                 null,
                 ticket.getUsuarioAsignado(),
-                SisVars.OBS_COMENTARIO_AGREGADO
+                SisVars.INTERNO.equals(tipo)
+                        ? SisVars.OBS_COMENTARIO_INTERNO_AGREGADO
+                        : SisVars.OBS_COMENTARIO_AGREGADO
         );
         return ticketComentarioMapper.toDto(guardado);
     }
@@ -354,10 +371,6 @@ public class TicketService {
     private void validarCrearComentario(TicketComentarioCrearDto dto) {
         if (dto.getTicketId() == null) {
             throw new BusinessException("El ticket es obligatorio");
-        }
-
-        if (dto.getUsuarioId() == null) {
-            throw new BusinessException("El usuario es obligatorio");
         }
 
         if (dto.getComentario() == null || dto.getComentario().isBlank()) {
@@ -389,6 +402,8 @@ public class TicketService {
             throw new BusinessException("El id del ticket es obligatorio");
         }
 
+        validarAccesoTicket(buscarTicket(ticketId), obtenerUsuarioAutenticado());
+
         List<TicketAdjunto> adjuntos =
                 ticketAdjuntoRepo.findByTicketIdAndEstadoRegistroOrderByFechaCreacionDesc(
                         ticketId,
@@ -405,15 +420,17 @@ public class TicketService {
         Ticket ticket = ticketRepo.findById(dto.getTicketId())
                 .orElseThrow(() -> new BusinessException("No existe el ticket con id: " + dto.getTicketId()));
 
-        Usuario subidoPor = usuarioRepo.findById(dto.getSubidoPorId())
-                .orElseThrow(() -> new BusinessException("No existe el usuario con id: " + dto.getSubidoPorId()));
+        Usuario subidoPor = obtenerUsuarioAutenticado();
 
         TicketAdjunto adjunto = new TicketAdjunto();
         adjunto.setTicket(ticket);
         adjunto.setUsuario(subidoPor);
         adjunto.setNombreOriginal(dto.getNombreOriginal());
         adjunto.setNombreAchivo(dto.getNombreArchivo());
-        adjunto.setRutaArchivo(dto.getRutaArchivo());
+        // La ruta enviada por el cliente se ignora: permitiría descargar archivos de otros tickets
+        adjunto.setRutaArchivo(
+                archivoStorageService.resolverRutaTicket(dto.getTicketId(), dto.getNombreArchivo())
+        );
         adjunto.setTipoContenido(dto.getTipoContenido());
         adjunto.setTamanioBytes(dto.getTamanioBytes());
         adjunto.setEstadoRegistro(SisVars.Activo);
@@ -441,6 +458,7 @@ public class TicketService {
                 .orElseThrow(() -> new BusinessException("No existe el ticket con id: " + ticketId));
 
         Usuario usuarioAutenticado = obtenerUsuarioAutenticado();
+        validarAccesoTicket(ticket, usuarioAutenticado);
 
         ArchivoGuardadoDto archivoGuardado = archivoStorageService.guardarArchivoTicket(
                 ticketId,
@@ -487,6 +505,30 @@ public class TicketService {
                 .orElseThrow(()-> new BusinessException("Usuario no encontrado"));
     }
 
+    private Ticket buscarTicket(Long ticketId) {
+        return ticketRepo.findById(ticketId)
+                .orElseThrow(() -> new BusinessException("No existe el ticket con id: " + ticketId));
+    }
+
+    private boolean gestionaTickets(Usuario usuario) {
+        String rol = usuario.getRol() == null ? null : usuario.getRol().getCodigo();
+
+        return SisVars.ADMIN.equals(rol) || SisVars.SOPORTE.equals(rol);
+    }
+
+    /** Responde igual que si no existiera, para no revelar tickets ajenos. */
+    private void validarAccesoTicket(Ticket ticket, Usuario usuario) {
+        if (!puedeVerTicket(ticket, usuario)) {
+            throw new BusinessException("No existe el ticket con id: " + ticket.getId());
+        }
+    }
+
+    private boolean puedeVerTicket(Ticket ticket, Usuario usuario) {
+        return gestionaTickets(usuario)
+                || (ticket.getUsuarioCreacion() != null
+                && usuario.getId().equals(ticket.getUsuarioCreacion().getId()));
+    }
+
     @Transactional
     public void inactivarAdjunto(Long id) {
         if (id == null) {
@@ -496,11 +538,18 @@ public class TicketService {
         TicketAdjunto adjunto = ticketAdjuntoRepo.findById(id)
                 .orElseThrow(() -> new BusinessException("No existe el adjunto con id: " + id));
 
+        Usuario usuario = obtenerUsuarioAutenticado();
+        validarAccesoAdjunto(adjunto, usuario);
+
+        if (!gestionaTickets(usuario) && !usuario.getId().equals(adjunto.getUsuario().getId())) {
+            throw new AccessDeniedException("Solo puedes eliminar los adjuntos que subiste");
+        }
+
         adjunto.setEstadoRegistro(SisVars.INACTIVO);
         adjunto.setFechaCreacion(LocalDateTime.now());
         registrarHistorial(
                 adjunto.getTicket(),
-                adjunto.getUsuario(),
+                usuario,
                 SisVars.HIST_ADJUNTO,
                 null,
                 null,
@@ -513,13 +562,15 @@ public class TicketService {
         ticketAdjuntoRepo.save(adjunto);
     }
 
+    private void validarAccesoAdjunto(TicketAdjunto adjunto, Usuario usuario) {
+        if (!puedeVerTicket(adjunto.getTicket(), usuario)) {
+            throw new BusinessException("No existe el adjunto con id: " + adjunto.getId());
+        }
+    }
+
     private void validarRegistrarAdjunto(TicketAdjuntoCrearDto dto) {
         if (dto.getTicketId() == null) {
             throw new BusinessException("El ticket es obligatorio");
-        }
-
-        if (dto.getSubidoPorId() == null) {
-            throw new BusinessException("El usuario que sube el archivo es obligatorio");
         }
 
         if (dto.getNombreOriginal() == null || dto.getNombreOriginal().isBlank()) {
@@ -528,10 +579,6 @@ public class TicketService {
 
         if (dto.getNombreArchivo() == null || dto.getNombreArchivo().isBlank()) {
             throw new BusinessException("El nombre interno del archivo es obligatorio");
-        }
-
-        if (dto.getRutaArchivo() == null || dto.getRutaArchivo().isBlank()) {
-            throw new BusinessException("La ruta del archivo es obligatoria");
         }
     }
 //Ticket Historial
@@ -542,8 +589,17 @@ public class TicketService {
             throw new BusinessException("El id del ticket es obligatorio");
         }
 
+        Usuario usuario = obtenerUsuarioAutenticado();
+        validarAccesoTicket(buscarTicket(ticketId), usuario);
+
         List<TicketHistorial> historial =
-                    ticketHistorialRepo.findByTicketIdOrderByFechaCreacionDesc(ticketId);
+                ticketHistorialRepo.findByTicketIdOrderByFechaCreacionDesc(ticketId);
+
+        if (!gestionaTickets(usuario)) {
+            historial = historial.stream()
+                    .filter(evento -> !SisVars.OBS_COMENTARIO_INTERNO_AGREGADO.equals(evento.getObservacion()))
+                    .toList();
+        }
         return ticketHistorialMapper.toDto(historial);
     }
 
@@ -584,11 +640,16 @@ public class TicketService {
         TicketAdjunto adjunto = ticketAdjuntoRepo.findById(adjuntoId)
                 .orElseThrow(() -> new BusinessException("No existe el adjunto con id: " + adjuntoId));
 
+        validarAccesoAdjunto(adjunto, obtenerUsuarioAutenticado());
+
         if (!SisVars.Activo.equals(adjunto.getEstadoRegistro())) {
             throw new BusinessException("El adjunto no está activo.");
         }
 
-        Resource resource = archivoStorageService.cargarArchivo(adjunto.getRutaArchivo());
+        Resource resource = archivoStorageService.cargarArchivo(
+                adjunto.getTicket().getId(),
+                adjunto.getRutaArchivo()
+        );
 
         String tipoContenido = adjunto.getTipoContenido();
 

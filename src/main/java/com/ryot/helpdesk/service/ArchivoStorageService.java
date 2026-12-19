@@ -49,9 +49,7 @@ public class ArchivoStorageService {
         String nombreArchivo = UUID.randomUUID() + "-" + nombreOriginal;
 
         try {
-            Path carpetaTicket = Paths.get(uploadDir, "tickets", String.valueOf(ticketId))
-                    .toAbsolutePath()
-                    .normalize();
+            Path carpetaTicket = carpetaTicket(ticketId);
 
             Files.createDirectories(carpetaTicket);
 
@@ -107,11 +105,23 @@ public class ArchivoStorageService {
             throw new BusinessException("Tipo de archivo no permitido");
         }
     }
-    public Resource cargarArchivo(String rutaArchivo) {
+    /** La ruta la arma el servidor: del cliente solo se acepta el nombre del archivo. */
+    public String resolverRutaTicket(Long ticketId, String nombreArchivo) {
+        String nombre = limpiarNombreArchivo(nombreArchivo);
+        validarExtension(ObtenerExtension(nombre));
+
+        return carpetaTicket(ticketId).resolve(nombre).toString();
+    }
+
+    private Path carpetaTicket(Long ticketId) {
+        return Paths.get(uploadDir, "tickets", String.valueOf(ticketId))
+                .toAbsolutePath()
+                .normalize();
+    }
+
+    public Resource cargarArchivo(Long ticketId, String rutaArchivo) {
         try {
-            Path baseDir = Paths.get(uploadDir)
-                    .toAbsolutePath()
-                    .normalize();
+            Path baseDir = carpetaTicket(ticketId);
 
             Path ruta = Paths.get(rutaArchivo)
                     .toAbsolutePath()

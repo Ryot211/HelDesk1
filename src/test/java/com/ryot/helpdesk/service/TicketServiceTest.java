@@ -15,6 +15,7 @@ import com.ryot.helpdesk.dto.Ticket.TicketHistorialDto;
 import com.ryot.helpdesk.dto.Ticket.TicketSolucionDto;
 import com.ryot.helpdesk.entity.CategoriaTicket;
 import com.ryot.helpdesk.entity.Departamento;
+import com.ryot.helpdesk.entity.Rol;
 import com.ryot.helpdesk.entity.Ticket;
 import com.ryot.helpdesk.entity.TicketAdjunto;
 import com.ryot.helpdesk.entity.TicketComentario;
@@ -44,6 +45,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.Resource;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.multipart.MultipartFile;
@@ -54,6 +57,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -118,6 +122,40 @@ class TicketServiceTest {
         return u;
     }
 
+    private static Usuario usuarioConRol(long id, String codigoRol) {
+        Rol rol = new Rol();
+        rol.setCodigo(codigoRol);
+        Usuario u = usuario(id);
+        u.setRol(rol);
+        return u;
+    }
+
+    private static Usuario soporte(long id) {
+        return usuarioConRol(id, SisVars.SOPORTE);
+    }
+
+    private static Usuario usuarioFinal(long id) {
+        return usuarioConRol(id, SisVars.USUARIO_FINAL);
+    }
+
+    private static void autenticarEmail(String email) {
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(email, null, List.of()));
+    }
+
+    private Usuario autenticar(Usuario usuario) {
+        autenticarEmail("actor@test.com");
+        when(usuarioRepo.findByEmailIgnoreCase("actor@test.com")).thenReturn(Optional.of(usuario));
+        return usuario;
+    }
+
+    private static Ticket ticketDe(long ticketId, long creadorId) {
+        Ticket t = ticketConEstado(SisVars.REGISTRADO);
+        t.setId(ticketId);
+        t.setUsuarioCreacion(usuario(creadorId));
+        return t;
+    }
+
     private static CategoriaTicket categoria(long id) {
         CategoriaTicket c = new CategoriaTicket();
         c.setId(id);
@@ -160,7 +198,7 @@ class TicketServiceTest {
             TicketCrearDto dto = dtoCrearValido();
             when(categoriaTicketRepo.findById(1L)).thenReturn(Optional.of(categoria(1L)));
             when(departamentoRepo.findById(2L)).thenReturn(Optional.of(departamento(2L)));
-            when(usuarioRepo.findById(3L)).thenReturn(Optional.of(usuario(3L)));
+            autenticar(usuarioFinal(3L));
             when(ticketRepo.count()).thenReturn(0L);
             when(ticketRepo.existsByCodigo(anyString())).thenReturn(false);
             mockGuardarTicketIdentidad();
@@ -187,7 +225,7 @@ class TicketServiceTest {
             dto.setPrioridad(null);
             when(categoriaTicketRepo.findById(1L)).thenReturn(Optional.of(categoria(1L)));
             when(departamentoRepo.findById(2L)).thenReturn(Optional.of(departamento(2L)));
-            when(usuarioRepo.findById(3L)).thenReturn(Optional.of(usuario(3L)));
+            autenticar(usuarioFinal(3L));
             when(ticketRepo.count()).thenReturn(0L);
             when(ticketRepo.existsByCodigo(anyString())).thenReturn(false);
             mockGuardarTicketIdentidad();
@@ -203,7 +241,7 @@ class TicketServiceTest {
             TicketCrearDto dto = dtoCrearValido();
             when(categoriaTicketRepo.findById(1L)).thenReturn(Optional.of(categoria(1L)));
             when(departamentoRepo.findById(2L)).thenReturn(Optional.of(departamento(2L)));
-            when(usuarioRepo.findById(3L)).thenReturn(Optional.of(usuario(3L)));
+            autenticar(usuarioFinal(3L));
             when(ticketRepo.count()).thenReturn(0L);
             when(ticketRepo.existsByCodigo(anyString())).thenReturn(true, false);
             mockGuardarTicketIdentidad();
@@ -244,10 +282,20 @@ class TicketServiceTest {
         }
 
         @Test
-        void sinCreadoPorId_lanzaExcepcion() {
+        void creadoPorIdDeOtroUsuario_seIgnora() {
             TicketCrearDto dto = dtoCrearValido();
-            dto.setCreadoPorId(null);
-            assertThatThrownBy(() -> ticketService.crear(dto)).isInstanceOf(BusinessException.class);
+            dto.setCreadoPorId(99L);
+            when(categoriaTicketRepo.findById(1L)).thenReturn(Optional.of(categoria(1L)));
+            when(departamentoRepo.findById(2L)).thenReturn(Optional.of(departamento(2L)));
+            Usuario actor = autenticar(usuarioFinal(3L));
+            mockGuardarTicketIdentidad();
+
+            ticketService.crear(dto);
+
+            verify(ticketRepo).save(ticketCaptor.capture());
+            assertThat(ticketCaptor.getValue().getUsuarioCreacion()).isSameAs(actor);
+            verify(ticketHistorialRepo).save(historialCaptor.capture());
+            assertThat(historialCaptor.getValue().getUsuario()).isSameAs(actor);
         }
 
         @Test
@@ -268,11 +316,11 @@ class TicketServiceTest {
         }
 
         @Test
-        void usuarioCreadorInexistente_lanzaExcepcion() {
+        void usuarioAutenticadoNoEncontrado_lanzaExcepcion() {
             TicketCrearDto dto = dtoCrearValido();
             when(categoriaTicketRepo.findById(1L)).thenReturn(Optional.of(categoria(1L)));
             when(departamentoRepo.findById(2L)).thenReturn(Optional.of(departamento(2L)));
-            when(usuarioRepo.findById(3L)).thenReturn(Optional.empty());
+            autenticarEmail("desconocido@test.com");
 
             assertThatThrownBy(() -> ticketService.crear(dto)).isInstanceOf(BusinessException.class);
         }
@@ -291,6 +339,7 @@ class TicketServiceTest {
 
             Ticket ticket = ticketConEstado(SisVars.REGISTRADO);
             Usuario asignado = usuario(5L);
+            Usuario actor = autenticar(soporte(8L));
 
             when(ticketRepo.findById(10L)).thenReturn(Optional.of(ticket));
             when(usuarioRepo.findById(5L)).thenReturn(Optional.of(asignado));
@@ -305,6 +354,8 @@ class TicketServiceTest {
             verify(ticketHistorialRepo).save(historialCaptor.capture());
             TicketHistorial historial = historialCaptor.getValue();
             assertThat(historial.getAccion()).isEqualTo(SisVars.HIST_ASIGNACION);
+            assertThat(historial.getUsuario()).isSameAs(actor);
+            assertThat(historial.getUsuarioAsignado()).isSameAs(asignado);
             assertThat(historial.getEstadoAnteior()).isEqualTo(SisVars.REGISTRADO);
             assertThat(historial.getEstadoNuevo()).isEqualTo(SisVars.ASIGNADO);
         }
@@ -365,6 +416,8 @@ class TicketServiceTest {
         void aEnProceso_fechaInicioAtencionNullSeSetea() {
             Ticket ticket = ticketConEstado(SisVars.ASIGNADO);
             ticket.setFechaInicioAtencion(null);
+            ticket.setUsuarioAsignado(usuario(5L));
+            Usuario actor = autenticar(soporte(8L));
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
             mockGuardarTicketIdentidad();
 
@@ -372,6 +425,8 @@ class TicketServiceTest {
 
             assertThat(ticket.getEstado()).isEqualTo(SisVars.EN_PROCESO);
             assertThat(ticket.getFechaInicioAtencion()).isNotNull();
+            verify(ticketHistorialRepo).save(historialCaptor.capture());
+            assertThat(historialCaptor.getValue().getUsuario()).isSameAs(actor);
         }
 
         @Test
@@ -379,6 +434,7 @@ class TicketServiceTest {
             LocalDateTime original = LocalDateTime.of(2020, 1, 1, 8, 0);
             Ticket ticket = ticketConEstado(SisVars.ASIGNADO);
             ticket.setFechaInicioAtencion(original);
+            autenticar(soporte(8L));
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
             mockGuardarTicketIdentidad();
 
@@ -389,6 +445,7 @@ class TicketServiceTest {
 
         @Test
         void aResuelto_fechaResolucionSeSetea() {
+            autenticar(soporte(8L));
             Ticket ticket = ticketConEstado(SisVars.EN_PROCESO);
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
             mockGuardarTicketIdentidad();
@@ -401,6 +458,7 @@ class TicketServiceTest {
 
         @Test
         void aCerrado_fechaCierreSeSetea() {
+            autenticar(soporte(8L));
             Ticket ticket = ticketConEstado(SisVars.RESUELTO);
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
             mockGuardarTicketIdentidad();
@@ -463,15 +521,15 @@ class TicketServiceTest {
         void exito_estadoCerradoYFechaResolucionSeSeteaSiEraNull() {
             Ticket ticket = ticketConEstado(SisVars.EN_PROCESO);
             ticket.setFechaResolucion(null);
-            Usuario cerradoPor = usuario(2L);
+            Usuario actor = autenticar(soporte(8L));
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.of(cerradoPor));
             mockGuardarTicketIdentidad();
 
             ticketService.cerrarConSolucion(dtoValido());
 
             assertThat(ticket.getEstado()).isEqualTo(SisVars.CERRADO);
             assertThat(ticket.getSolucion()).isEqualTo("Se reinició el equipo");
+            assertThat(ticket.getUsuarioFinalizado()).isSameAs(actor);
             assertThat(ticket.getFechaCierre()).isNotNull();
             assertThat(ticket.getFechaResolucion()).isNotNull();
         }
@@ -482,7 +540,7 @@ class TicketServiceTest {
             Ticket ticket = ticketConEstado(SisVars.EN_PROCESO);
             ticket.setFechaResolucion(original);
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.of(usuario(2L)));
+            autenticar(soporte(8L));
             mockGuardarTicketIdentidad();
 
             ticketService.cerrarConSolucion(dtoValido());
@@ -494,14 +552,6 @@ class TicketServiceTest {
         void ticketIdNulo_lanzaExcepcion() {
             TicketSolucionDto dto = dtoValido();
             dto.setTicketId(null);
-
-            assertThatThrownBy(() -> ticketService.cerrarConSolucion(dto)).isInstanceOf(BusinessException.class);
-        }
-
-        @Test
-        void cerradoPorIdNulo_lanzaExcepcion() {
-            TicketSolucionDto dto = dtoValido();
-            dto.setCerradoPorId(null);
 
             assertThatThrownBy(() -> ticketService.cerrarConSolucion(dto)).isInstanceOf(BusinessException.class);
         }
@@ -532,7 +582,7 @@ class TicketServiceTest {
         @Test
         void usuarioInexistente_lanzaExcepcion() {
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketConEstado(SisVars.EN_PROCESO)));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.empty());
+            autenticarEmail("desconocido@test.com");
 
             assertThatThrownBy(() -> ticketService.cerrarConSolucion(dtoValido())).isInstanceOf(BusinessException.class);
         }
@@ -556,15 +606,15 @@ class TicketServiceTest {
             TicketComentarioCrearDto dto = dtoValido();
             dto.setTipo(SisVars.INTERNO);
             Ticket ticket = ticketConEstado(SisVars.EN_PROCESO);
-            Usuario usuario = usuario(2L);
+            Usuario actor = autenticar(soporte(8L));
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.of(usuario));
             when(ticketComentarioRepo.save(any(TicketComentario.class))).thenAnswer(inv -> inv.getArgument(0));
 
             ticketService.agregarComentario(dto);
 
             verify(ticketComentarioRepo).save(comentarioCaptor.capture());
             assertThat(comentarioCaptor.getValue().getTipo()).isEqualTo(SisVars.INTERNO);
+            assertThat(comentarioCaptor.getValue().getUsuario()).isSameAs(actor);
         }
 
         @Test
@@ -572,7 +622,7 @@ class TicketServiceTest {
             TicketComentarioCrearDto dto = dtoValido();
             dto.setTipo(null);
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketConEstado(SisVars.EN_PROCESO)));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.of(usuario(2L)));
+            autenticar(soporte(8L));
             when(ticketComentarioRepo.save(any(TicketComentario.class))).thenAnswer(inv -> inv.getArgument(0));
 
             ticketService.agregarComentario(dto);
@@ -598,14 +648,6 @@ class TicketServiceTest {
         }
 
         @Test
-        void usuarioIdFaltante_lanzaExcepcion() {
-            TicketComentarioCrearDto dto = dtoValido();
-            dto.setUsuarioId(null);
-
-            assertThatThrownBy(() -> ticketService.agregarComentario(dto)).isInstanceOf(BusinessException.class);
-        }
-
-        @Test
         void comentarioFaltante_lanzaExcepcion() {
             TicketComentarioCrearDto dto = dtoValido();
             dto.setComentario(" ");
@@ -623,7 +665,7 @@ class TicketServiceTest {
         @Test
         void usuarioInexistente_lanzaExcepcion() {
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketConEstado(SisVars.EN_PROCESO)));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.empty());
+            autenticarEmail("desconocido@test.com");
 
             assertThatThrownBy(() -> ticketService.agregarComentario(dtoValido())).isInstanceOf(BusinessException.class);
         }
@@ -638,6 +680,7 @@ class TicketServiceTest {
         void exito() {
             List<Ticket> tickets = List.of(ticketConEstado(SisVars.ASIGNADO));
             List<TicketDto> dtos = List.of(new TicketDto());
+            autenticar(soporte(8L));
             when(ticketRepo.findByEstadoOrderByIdDesc(SisVars.ASIGNADO)).thenReturn(tickets);
             when(ticketMapper.toDtos(tickets)).thenReturn(dtos);
 
@@ -666,6 +709,8 @@ class TicketServiceTest {
         void exito() {
             List<TicketComentario> comentarios = List.of(new TicketComentario());
             List<TicketComentarioDto> dtos = List.of(new TicketComentarioDto());
+            autenticar(soporte(8L));
+            when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketDe(1L, 3L)));
             when(ticketComentarioRepo.findByTicketIdOrderByFechaCreacionAsc(1L)).thenReturn(comentarios);
             when(ticketComentarioMapper.toDto(comentarios)).thenReturn(dtos);
 
@@ -689,6 +734,8 @@ class TicketServiceTest {
         void exito() {
             List<TicketAdjunto> adjuntos = List.of(new TicketAdjunto());
             List<TicketAjuntoDto> dtos = List.of(new TicketAjuntoDto());
+            autenticar(soporte(8L));
+            when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketDe(1L, 3L)));
             when(ticketAdjuntoRepo.findByTicketIdAndEstadoRegistroOrderByFechaCreacionDesc(1L, SisVars.Activo))
                     .thenReturn(adjuntos);
             when(ticketAdjuntoMapper.toDto(adjuntos)).thenReturn(dtos);
@@ -713,6 +760,8 @@ class TicketServiceTest {
         void exito() {
             List<TicketHistorial> historial = List.of(new TicketHistorial());
             List<TicketHistorialDto> dtos = List.of(new TicketHistorialDto());
+            autenticar(soporte(8L));
+            when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketDe(1L, 3L)));
             when(ticketHistorialRepo.findByTicketIdOrderByFechaCreacionDesc(1L)).thenReturn(historial);
             when(ticketHistorialMapper.toDto(historial)).thenReturn(dtos);
 
@@ -738,22 +787,25 @@ class TicketServiceTest {
             d.setSubidoPorId(2L);
             d.setNombreOriginal("captura.png");
             d.setNombreArchivo("uuid-captura.png");
-            d.setRutaArchivo("/uploads/tickets/1/uuid-captura.png");
+            d.setRutaArchivo("/uploads/tickets/99/archivo-ajeno.pdf");
             return d;
         }
 
         @Test
         void exito() {
             Ticket ticket = ticketConEstado(SisVars.EN_PROCESO);
-            Usuario subidoPor = usuario(2L);
+            Usuario actor = autenticar(soporte(8L));
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.of(subidoPor));
+            when(archivoStorageService.resolverRutaTicket(1L, "uuid-captura.png"))
+                    .thenReturn("/uploads/tickets/1/uuid-captura.png");
             when(ticketAdjuntoRepo.save(any(TicketAdjunto.class))).thenAnswer(inv -> inv.getArgument(0));
 
             ticketService.registrarAdjunto(dtoValido());
 
             verify(ticketAdjuntoRepo).save(adjuntoCaptor.capture());
             assertThat(adjuntoCaptor.getValue().getEstadoRegistro()).isEqualTo(SisVars.Activo);
+            assertThat(adjuntoCaptor.getValue().getUsuario()).isSameAs(actor);
+            assertThat(adjuntoCaptor.getValue().getRutaArchivo()).isEqualTo("/uploads/tickets/1/uuid-captura.png");
             verify(ticketHistorialRepo).save(any(TicketHistorial.class));
         }
 
@@ -761,14 +813,6 @@ class TicketServiceTest {
         void ticketIdFaltante_lanzaExcepcion() {
             TicketAdjuntoCrearDto dto = dtoValido();
             dto.setTicketId(null);
-
-            assertThatThrownBy(() -> ticketService.registrarAdjunto(dto)).isInstanceOf(BusinessException.class);
-        }
-
-        @Test
-        void subidoPorIdFaltante_lanzaExcepcion() {
-            TicketAdjuntoCrearDto dto = dtoValido();
-            dto.setSubidoPorId(null);
 
             assertThatThrownBy(() -> ticketService.registrarAdjunto(dto)).isInstanceOf(BusinessException.class);
         }
@@ -790,14 +834,6 @@ class TicketServiceTest {
         }
 
         @Test
-        void rutaArchivoFaltante_lanzaExcepcion() {
-            TicketAdjuntoCrearDto dto = dtoValido();
-            dto.setRutaArchivo(" ");
-
-            assertThatThrownBy(() -> ticketService.registrarAdjunto(dto)).isInstanceOf(BusinessException.class);
-        }
-
-        @Test
         void ticketInexistente_lanzaExcepcion() {
             when(ticketRepo.findById(1L)).thenReturn(Optional.empty());
 
@@ -807,7 +843,7 @@ class TicketServiceTest {
         @Test
         void usuarioInexistente_lanzaExcepcion() {
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketConEstado(SisVars.EN_PROCESO)));
-            when(usuarioRepo.findById(2L)).thenReturn(Optional.empty());
+            autenticarEmail("desconocido@test.com");
 
             assertThatThrownBy(() -> ticketService.registrarAdjunto(dtoValido())).isInstanceOf(BusinessException.class);
         }
@@ -821,7 +857,7 @@ class TicketServiceTest {
         @Test
         void exito() {
             Ticket ticket = ticketConEstado(SisVars.EN_PROCESO);
-            Usuario usuarioAutenticado = usuario(9L);
+            Usuario usuarioAutenticado = soporte(9L);
             MultipartFile archivo = new MockMultipartFile(
                     "file", "captura.png", "image/png", "contenido".getBytes());
 
@@ -882,14 +918,16 @@ class TicketServiceTest {
         void exito_estadoRegistroInactivoSinTypo() {
             TicketAdjunto adjunto = new TicketAdjunto();
             adjunto.setTicket(new Ticket());
-            adjunto.setUsuario(new Usuario());
+            adjunto.setUsuario(usuario(3L));
+            Usuario actor = autenticar(soporte(8L));
             when(ticketAdjuntoRepo.findById(1L)).thenReturn(Optional.of(adjunto));
 
             ticketService.inactivarAdjunto(1L);
 
             assertThat(adjunto.getEstadoRegistro()).isEqualTo("INACTIVO");
             assertThat(adjunto.getEstadoRegistro()).isEqualTo(SisVars.INACTIVO);
-            verify(ticketHistorialRepo).save(any(TicketHistorial.class));
+            verify(ticketHistorialRepo).save(historialCaptor.capture());
+            assertThat(historialCaptor.getValue().getUsuario()).isSameAs(actor);
             verify(ticketAdjuntoRepo).save(adjunto);
         }
 
@@ -916,6 +954,8 @@ class TicketServiceTest {
             adjunto.setEstadoRegistro(SisVars.Activo);
             adjunto.setRutaArchivo(rutaArchivo);
             adjunto.setNombreOriginal("captura.png");
+            adjunto.setTicket(ticketDe(7L, 3L));
+            autenticar(soporte(8L));
             return adjunto;
         }
 
@@ -925,7 +965,7 @@ class TicketServiceTest {
             adjunto.setTipoContenido("image/png");
             Resource resourceMock = mock(Resource.class);
             when(ticketAdjuntoRepo.findById(1L)).thenReturn(Optional.of(adjunto));
-            when(archivoStorageService.cargarArchivo("/ruta/captura.png")).thenReturn(resourceMock);
+            when(archivoStorageService.cargarArchivo(7L, "/ruta/captura.png")).thenReturn(resourceMock);
 
             ArchivoDescargaDto resultado = ticketService.descargarAdjunto(1L);
 
@@ -939,7 +979,7 @@ class TicketServiceTest {
             TicketAdjunto adjunto = adjuntoActivo("/ruta/captura.png");
             adjunto.setTipoContenido(null);
             when(ticketAdjuntoRepo.findById(1L)).thenReturn(Optional.of(adjunto));
-            when(archivoStorageService.cargarArchivo("/ruta/captura.png")).thenReturn(mock(Resource.class));
+            when(archivoStorageService.cargarArchivo(7L, "/ruta/captura.png")).thenReturn(mock(Resource.class));
 
             ArchivoDescargaDto resultado = ticketService.descargarAdjunto(1L);
 
@@ -951,7 +991,7 @@ class TicketServiceTest {
             TicketAdjunto adjunto = adjuntoActivo("/ruta/captura.png");
             adjunto.setTipoContenido("   ");
             when(ticketAdjuntoRepo.findById(1L)).thenReturn(Optional.of(adjunto));
-            when(archivoStorageService.cargarArchivo("/ruta/captura.png")).thenReturn(mock(Resource.class));
+            when(archivoStorageService.cargarArchivo(7L, "/ruta/captura.png")).thenReturn(mock(Resource.class));
 
             ArchivoDescargaDto resultado = ticketService.descargarAdjunto(1L);
 
@@ -977,7 +1017,169 @@ class TicketServiceTest {
             when(ticketAdjuntoRepo.findById(1L)).thenReturn(Optional.of(adjunto));
 
             assertThatThrownBy(() -> ticketService.descargarAdjunto(1L)).isInstanceOf(BusinessException.class);
-            verify(archivoStorageService, never()).cargarArchivo(anyString());
+            verify(archivoStorageService, never()).cargarArchivo(anyLong(), anyString());
+        }
+    }
+
+    // ---------- acceso del rol USUARIO_FINAL ----------
+
+    @Nested
+    class AccesoUsuarioFinal {
+
+        private static final long YO = 3L;
+        private static final long OTRO = 4L;
+
+        private void ticketCreadoPor(long creadorId) {
+            autenticar(usuarioFinal(YO));
+            when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticketDe(1L, creadorId)));
+        }
+
+        private TicketAdjunto adjuntoDe(long creadorTicketId, long subidoPorId) {
+            TicketAdjunto adjunto = new TicketAdjunto();
+            adjunto.setId(6L);
+            adjunto.setTicket(ticketDe(1L, creadorTicketId));
+            adjunto.setUsuario(usuario(subidoPorId));
+            adjunto.setEstadoRegistro(SisVars.Activo);
+            autenticar(usuarioFinal(YO));
+            when(ticketAdjuntoRepo.findById(6L)).thenReturn(Optional.of(adjunto));
+            return adjunto;
+        }
+
+        private TicketComentarioCrearDto comentario(String tipo) {
+            TicketComentarioCrearDto dto = new TicketComentarioCrearDto();
+            dto.setTicketId(1L);
+            dto.setUsuarioId(OTRO);
+            dto.setComentario("Sigue fallando");
+            dto.setTipo(tipo);
+            return dto;
+        }
+
+        @Test
+        void listarTodos_soloDevuelveLosPropios() {
+            autenticar(usuarioFinal(YO));
+
+            ticketService.listarTodos();
+
+            verify(ticketRepo).findByUsuarioCreacionIdOrderByIdDesc(YO);
+            verify(ticketRepo, never()).findAllByOrderByIdDesc();
+        }
+
+        @Test
+        void listarPorEstado_soloDevuelveLosPropios() {
+            autenticar(usuarioFinal(YO));
+
+            ticketService.listarPorEstado(SisVars.ASIGNADO);
+
+            verify(ticketRepo).findByEstadoAndUsuarioCreacionIdOrderByIdDesc(SisVars.ASIGNADO, YO);
+            verify(ticketRepo, never()).findByEstadoOrderByIdDesc(anyString());
+        }
+
+        @Test
+        void usuarioSinRol_tampocoVeTodos() {
+            autenticar(usuario(YO));
+
+            ticketService.listarTodos();
+
+            verify(ticketRepo, never()).findAllByOrderByIdDesc();
+        }
+
+        @Test
+        void ticketPropio_sePuedeConsultar() {
+            ticketCreadoPor(YO);
+
+            assertThatCode(() -> ticketService.buscarPorId(1L)).doesNotThrowAnyException();
+        }
+
+        @Test
+        void ticketAjeno_respondeComoInexistente() {
+            ticketCreadoPor(OTRO);
+
+            assertThatThrownBy(() -> ticketService.buscarPorId(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("No existe el ticket con id: 1");
+        }
+
+        @Test
+        void ticketAjeno_noPermiteLeerDetalles() {
+            ticketCreadoPor(OTRO);
+
+            assertThatThrownBy(() -> ticketService.listarComentarios(1L)).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> ticketService.listarHistorial(1L)).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> ticketService.listarAdjuntos(1L)).isInstanceOf(BusinessException.class);
+            verifyNoInteractions(ticketComentarioRepo, ticketHistorialRepo, ticketAdjuntoRepo);
+        }
+
+        @Test
+        void ticketAjeno_noPermiteComentarNiAdjuntar() {
+            ticketCreadoPor(OTRO);
+            MultipartFile archivo = new MockMultipartFile("file", "a.txt", "text/plain", "hola".getBytes());
+
+            assertThatThrownBy(() -> ticketService.agregarComentario(comentario(null)))
+                    .isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> ticketService.subirAdjunto(1L, archivo))
+                    .isInstanceOf(BusinessException.class);
+            verifyNoInteractions(ticketComentarioRepo, ticketAdjuntoRepo, archivoStorageService);
+        }
+
+        @Test
+        void adjuntoDeTicketAjeno_noSeDescargaNiInactiva() {
+            TicketAdjunto adjunto = adjuntoDe(OTRO, OTRO);
+
+            assertThatThrownBy(() -> ticketService.descargarAdjunto(6L)).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> ticketService.inactivarAdjunto(6L)).isInstanceOf(BusinessException.class);
+            assertThat(adjunto.getEstadoRegistro()).isEqualTo(SisVars.Activo);
+            verifyNoInteractions(archivoStorageService);
+        }
+
+        @Test
+        void adjuntoSubidoPorSoporte_noSeInactiva() {
+            TicketAdjunto adjunto = adjuntoDe(YO, OTRO);
+
+            assertThatThrownBy(() -> ticketService.inactivarAdjunto(6L)).isInstanceOf(AccessDeniedException.class);
+            assertThat(adjunto.getEstadoRegistro()).isEqualTo(SisVars.Activo);
+        }
+
+        @Test
+        void comentarioPropio_registraAlUsuarioAutenticado() {
+            ticketCreadoPor(YO);
+
+            ticketService.agregarComentario(comentario(null));
+
+            verify(ticketComentarioRepo).save(comentarioCaptor.capture());
+            assertThat(comentarioCaptor.getValue().getUsuario().getId()).isEqualTo(YO);
+        }
+
+        @Test
+        void comentarioInterno_noSePuedeCrear() {
+            ticketCreadoPor(YO);
+
+            assertThatThrownBy(() -> ticketService.agregarComentario(comentario(SisVars.INTERNO)))
+                    .isInstanceOf(AccessDeniedException.class);
+            verifyNoInteractions(ticketComentarioRepo);
+        }
+
+        @Test
+        void comentariosInternos_noSeVenNiEnElHistorial() {
+            ticketCreadoPor(YO);
+            TicketComentario publico = new TicketComentario();
+            publico.setTipo(SisVars.PUBLICO);
+            TicketComentario interno = new TicketComentario();
+            interno.setTipo(SisVars.INTERNO);
+            when(ticketComentarioRepo.findByTicketIdOrderByFechaCreacionAsc(1L))
+                    .thenReturn(List.of(publico, interno));
+
+            TicketHistorial creacion = new TicketHistorial();
+            creacion.setObservacion(SisVars.HIST_CREACION);
+            TicketHistorial notaInterna = new TicketHistorial();
+            notaInterna.setObservacion(SisVars.OBS_COMENTARIO_INTERNO_AGREGADO);
+            when(ticketHistorialRepo.findByTicketIdOrderByFechaCreacionDesc(1L))
+                    .thenReturn(List.of(notaInterna, creacion));
+
+            ticketService.listarComentarios(1L);
+            ticketService.listarHistorial(1L);
+
+            verify(ticketComentarioMapper).toDto(List.of(publico));
+            verify(ticketHistorialMapper).toDto(List.of(creacion));
         }
     }
 
@@ -1013,6 +1215,7 @@ class TicketServiceTest {
         void exito() {
             List<Ticket> tickets = List.of(ticketConEstado(SisVars.REGISTRADO));
             List<TicketDto> dtos = List.of(new TicketDto());
+            autenticar(soporte(8L));
             when(ticketRepo.findAllByOrderByIdDesc()).thenReturn(tickets);
             when(ticketMapper.toDtos(tickets)).thenReturn(dtos);
 
@@ -1031,6 +1234,7 @@ class TicketServiceTest {
         void exito() {
             Ticket ticket = ticketConEstado(SisVars.REGISTRADO);
             TicketDto dto = new TicketDto();
+            autenticar(soporte(8L));
             when(ticketRepo.findById(1L)).thenReturn(Optional.of(ticket));
             when(ticketMapper.toDto(ticket)).thenReturn(dto);
 

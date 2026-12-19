@@ -3,6 +3,7 @@ package com.ryot.helpdesk.security;
 import com.ryot.helpdesk.entity.Usuario;
 import com.ryot.helpdesk.repository.UsuarioRepo;
 import com.ryot.helpdesk.service.JwtService;
+import com.ryot.helpdesk.utils.SisVars;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -47,12 +48,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String email = jwtService.obtenerEmailDesdeToken(token);
 
-        String codigoRol = jwtService.obtenerRolDesdeToken(token);
 
         Usuario usuario = usuarioRepo.findByEmailIgnoreCase(email)
                 .orElse(null);
 
-        if (usuario == null) {
+        // El token pudo emitirse antes de inactivar al usuario o de cambiarle el rol
+        if (usuario == null
+                || !SisVars.Activo.equals(usuario.getEstadoRegistro())
+                || usuario.getRol() == null) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -61,7 +64,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 new UsernamePasswordAuthenticationToken(
                         usuario.getEmail(),
                         null,
-                        List.of(new SimpleGrantedAuthority("ROLE_" + codigoRol))
+                        List.of(new SimpleGrantedAuthority("ROLE_" + usuario.getRol().getCodigo()))
                 );
 
         SecurityContextHolder.getContext().setAuthentication(authentication);

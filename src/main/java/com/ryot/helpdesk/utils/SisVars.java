@@ -6,6 +6,7 @@ public class SisVars {
     public static final String ADMIN ="ADMIN";
     public static final String SOPORTE ="SOPORTE";
     public static final String USUARIO ="USUARIO";
+    public static final String USUARIO_FINAL ="USUARIO_FINAL";
 
 
 
@@ -40,6 +41,7 @@ public class SisVars {
     public static final String OBS_CAMBIO_ESTADO = "CAMBIO DE ESTADO DEL TICKET";
     public static final String OBS_TICKET_CERRADO_SOLUCION = "TICKET CERRADO CON SOLUCIÓN";
     public static final String OBS_COMENTARIO_AGREGADO = "COMENTARIO AGREGADO";
+    public static final String OBS_COMENTARIO_INTERNO_AGREGADO = "COMENTARIO INTERNO AGREGADO";
     public static final String OBS_ADJUNTO_REGISTRADO = "ADJUNTO REGISTRADO";
     public static final String OBS_ADJUNTO_INACTIVADO = "ADJUNTO INACTIVADO";
 

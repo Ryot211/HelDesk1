@@ -11,6 +11,10 @@ public interface TicketRepo extends JpaRepository<Ticket, Long> {
 
     List<Ticket> findByEstadoOrderByIdDesc(String Estado);
 
+    List<Ticket> findByUsuarioCreacionIdOrderByIdDesc(Long usuarioId);
+
+    List<Ticket> findByEstadoAndUsuarioCreacionIdOrderByIdDesc(String estado, Long usuarioId);
+
     boolean existsByCodigo(String codigo);
 
     Long countByEstado(String Estado);

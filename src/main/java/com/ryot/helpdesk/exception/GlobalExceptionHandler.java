@@ -6,6 +6,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authorization.AuthorizationDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -48,6 +51,35 @@ public class GlobalExceptionHandler {
                 request.getRequestURI()
         );
     }
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<ApiErrorDto> manejarNoAutenticado(
+            AuthenticationException ex,
+            HttpServletRequest request
+    ){
+        return construirRespuesta(
+                HttpStatus.UNAUTHORIZED,
+                "Debes iniciar sesión para continuar",
+                request.getRequestURI()
+        );
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ApiErrorDto> manejarAccesoDenegado(
+            AccessDeniedException ex,
+            HttpServletRequest request
+    ){
+        // Spring Security usa un mensaje genérico en inglés cuando deniega por rol
+        String mensaje = ex instanceof AuthorizationDeniedException
+                ? "No tienes permisos para realizar esta acción"
+                : ex.getMessage();
+
+        return construirRespuesta(
+                HttpStatus.FORBIDDEN,
+                mensaje,
+                request.getRequestURI()
+        );
+    }
+
     @ExceptionHandler(RuntimeException.class)
     public ResponseEntity<ApiErrorDto> manejarRuntimeException(
             RuntimeException ex,
